@@ -79,3 +79,47 @@ video {
 .debug input[type='range'] { width: 100%; accent-color: #bbb; }
 .debug output { text-align: right; color: #ddd; }
 .debug pre { margin: 8px 0 0; color: #777; font: inherit; line-height: 1.5; }
+
+/* Arduino 얼굴 센서 연결 버튼 (우측 상단, 작게) */
+.sensor {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.sensor[hidden] { display: none; }
+.sensor.with-debug { right: 302px; }
+
+.sensor button {
+  padding: 5px 9px;
+  background: #000;
+  color: #8c8c8c;
+  border: 1px solid #333;
+  font: inherit;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  opacity: 0.7;
+  transition: opacity 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.sensor button:hover { opacity: 1; border-color: #777; color: #ddd; }
+.sensor button:focus-visible { opacity: 1; outline: 1px solid #fff; outline-offset: 2px; }
+.sensor button:disabled { cursor: default; }
+.sensor button[data-state='connected'] { color: #ccc; border-color: #666; }
+.sensor button[data-state='error'] { color: #fff; border-color: #aaa; }
+
+.sensor-note {
+  max-width: 240px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #9a9a9a;
+  text-align: right;
+}
+
+.sensor-note[hidden] { display: none; }

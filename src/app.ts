@@ -5,10 +5,14 @@ import { DEFAULTS, type Params } from './params';
 import { Particles, STRIDE } from './particles';
 import { createRenderer, type Renderer } from './renderer';
 import { PersonSegmenter } from './segmenter';
+import { FaceSensor, type SensorState } from './serial';
 import { clamp } from './util';
 
 const STEP_MS = 1000 / 60;
 const MAX_DPR = 1.5;
+// 얼굴 센서 신호에 따른 인물 그래픽 페이드 시간
+const FADE_IN_MS = 900;
+const FADE_OUT_MS = 1600;
 
 const PRIVACY = '영상은 이 브라우저 안에서만 처리되며 저장하거나 전송하지 않습니다.';
 const CAMERA_MESSAGES: Record<CameraError['kind'], string> = {
@@ -31,6 +35,15 @@ export class PixelMirror {
   private segLoading: Promise<void> | null = null;
   private stream: MediaStream | null = null;
   private debug: DebugPanel | null = null;
+
+  // 얼굴 센서(Arduino). 연결 전·오류 시에는 presence 목표가 1 → 기존 작동 그대로
+  private sensor: FaceSensor;
+  private sensorUi = document.createElement('div');
+  private sensorBtn = document.createElement('button');
+  private sensorNote = document.createElement('div');
+  private noteTimer = 0;
+  private sensorFace: boolean | null = null;
+  private presence = 1;        // 0..1 선형 진행값 (그릴 때 smoothstep)
 
   private analysis = document.createElement('canvas');
   private actx = this.analysis.getContext('2d', { willReadFrequently: true })!;
@@ -60,6 +73,7 @@ export class PixelMirror {
     this.status.setAttribute('aria-live', 'polite');
     this.canvas.setAttribute('aria-label', '카메라 앞 사람을 흑백 픽셀로 보여 주는 화면');
     root.append(this.canvas, this.video, this.status);
+    this.sensor = new FaceSensor({ onFace: this.onFace, onState: this.onSensorState });
     this.renderer = createRenderer(this.canvas);
 
     this.rm = this.mql.matches ? 0.4 : 1;
@@ -71,6 +85,7 @@ export class PixelMirror {
         if (key === 'pixelSize') { this.autoScale = 1; this.relayout(); }
       });
     }
+    this.buildSensorUi(root);
   }
 
   async start() {
@@ -135,6 +150,68 @@ export class PixelMirror {
     }
   }
 
+  private buildSensorUi(root: HTMLElement) {
+    const ui = this.sensorUi, btn = this.sensorBtn, note = this.sensorNote;
+    ui.className = 'sensor';
+    if (this.debug) ui.classList.add('with-debug');
+    btn.type = 'button';
+    note.className = 'sensor-note';
+    note.setAttribute('role', 'status');
+    note.setAttribute('aria-live', 'polite');
+    note.hidden = true;
+    btn.addEventListener('click', () => {
+      if (this.sensor.connected) void this.sensor.disconnect();
+      else void this.sensor.connect();
+    });
+    ui.append(btn, note);
+    // Web Serial 미지원 브라우저(Firefox·Safari 등)에서는 버튼을 숨기고 기존 작동만 한다
+    ui.hidden = this.sensor.state === 'unsupported';
+    root.append(ui);
+    this.renderSensorUi();
+  }
+
+  private renderSensorUi() {
+    const s = this.sensor.state, btn = this.sensorBtn;
+    btn.disabled = s === 'connecting';
+    btn.setAttribute('aria-pressed', String(this.sensor.connected));
+    btn.dataset.state = s;
+    btn.textContent =
+      s === 'connecting' ? 'Connecting…'
+      : s === 'error' ? 'Sensor Error'
+      : s === 'connected' ? (this.sensorFace === null ? 'Arduino · waiting' : this.sensorFace ? 'Arduino · face' : 'Arduino · no face')
+      : 'Arduino Connect';
+    btn.title = this.sensor.connected ? '눌러서 아두이노 연결 해제' : 'USB로 연결된 아두이노의 COM 포트 선택';
+  }
+
+  private showSensorNote(text: string) {
+    clearTimeout(this.noteTimer);
+    this.sensorNote.textContent = text;
+    this.sensorNote.hidden = false;
+    this.noteTimer = window.setTimeout(() => { this.sensorNote.hidden = true; }, 5000);
+  }
+
+  private onFace = (present: boolean) => {
+    this.sensorFace = present;
+    this.renderSensorUi();
+  };
+
+  private onSensorState = (state: SensorState, detail?: string) => {
+    // 연결 해제·통신 오류면 센서 신호를 버리고 기존 작동(항상 표시)으로 돌아간다
+    if (state !== 'connected') this.sensorFace = null;
+    if (detail) this.showSensorNote(detail);
+    else if (state === 'connected') { clearTimeout(this.noteTimer); this.sensorNote.hidden = true; }
+    this.renderSensorUi();
+  };
+
+  /** 센서가 FACE_OFF면 0, 그 외(FACE_ON·미연결·오류)는 1을 향해 부드럽게 움직인다. */
+  private updatePresence(dt: number) {
+    const target = this.sensorFace === false ? 0 : 1;
+    if (this.presence < target) this.presence = Math.min(target, this.presence + dt / FADE_IN_MS);
+    else if (this.presence > target) this.presence = Math.max(target, this.presence - dt / FADE_OUT_MS);
+    const p = this.presence;
+    return p * p * (3 - 2 * p);
+  }
+
   private onMotionPref = () => { this.rm = this.mql.matches ? 0.4 : 1; };
 
   private onResize = () => {
@@ -186,7 +263,11 @@ export class PixelMirror {
     }
 
     // 화면 주사율이 60Hz보다 높아도 매 프레임 부드럽게 움직이도록 스텝 사이를 보간
-    const count = this.particles.fill(this.buf, f, this.params, now, this.acc / STEP_MS);
+    let count = this.particles.fill(this.buf, f, this.params, now, this.acc / STEP_MS);
+    // 얼굴 센서 페이드: 시뮬레이션은 계속 돌리고 그리는 알파만 줄인다 (0이면 검은 화면)
+    const vis = this.updatePresence(Math.min(dt, 100));
+    if (vis <= 0) count = 0;
+    else if (vis < 1) for (let i = 0, k = 4; i < count; i++, k += STRIDE) this.buf[k] *= vis;
     if (this.debug) {
       // 디버그: 렌더된 픽셀 무게중심 기록 (흔들림 측정용)
       let sx = 0, sy = 0, sw = 0;
@@ -207,6 +288,7 @@ export class PixelMirror {
       motion: this.motionS.toFixed(2),
       renderer: this.renderer.kind,
       reduced: this.rm < 1 ? 'yes' : 'no',
+      sensor: `${this.sensor.state} ${this.sensorFace === null ? '-' : this.sensorFace ? 'FACE_ON' : 'FACE_OFF'} ${this.presence.toFixed(2)}`,
     });
   };
 
@@ -245,6 +327,9 @@ export class PixelMirror {
     clearTimeout(this.resizeTimer);
     removeEventListener('resize', this.onResize);
     this.mql.removeEventListener('change', this.onMotionPref);
+    clearTimeout(this.noteTimer);
+    this.sensor.destroy();
+    this.sensorUi.remove();
     stopStream(this.stream);
     this.stream = null;
     this.video.srcObject = null;
