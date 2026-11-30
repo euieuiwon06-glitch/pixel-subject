@@ -100,3 +100,22 @@ Arduino UNO + SEN0626 얼굴 감지 센서를 USB로 연결하면 Web Serial API
 - `FACE_ON`: 인물 픽셀이 서서히 나타남(0.9초) · `FACE_OFF`: 서서히 사라져 검은 화면만 남음(1.6초).
 - 센서를 연결하지 않았거나 연결이 끊겼거나 `SENSOR_ERROR`일 때는 원래대로 항상 표시한다.
 - Web Serial은 Chrome·Edge 데스크톱에서만 지원된다. 지원하지 않는 브라우저에서는 버튼이 숨겨진다.
+
+## 손동작 인터랙션 (SEN0626)
+
+아두이노가 `GESTURE:0~5`를 보내면 화면 중앙에 해당 손 모양 픽셀 그래픽이 나타난다(`src/gesture.ts`). 인물과 같은 셀 그리드·회색 단계·파티클 물리를 쓴다.
+
+| 번호 | 손동작 | LED |
+|---|---|---|
+| 1 | LIKE 엄지 척 | 파랑 |
+| 2 | OK | 초록 |
+| 3 | STOP 손바닥 | 빨강 |
+| 4 | YES 브이 | 노랑 |
+| 5 | SIX 전화 | 보라 |
+| 0 | 미감지 → 픽셀이 흩어짐 | |
+
+- 번호는 DFRobot_GestureFaceDetection 공식 라이브러리 `getGestureType()` 기준.
+- 디바운스: 나타남·전환 350ms, 사라짐 700ms. 같은 번호가 반복돼도 다시 시작하지 않는다.
+- 손이 떠 있는 동안 인물은 30% 밝기로 물러난다.
+- 아두이노 코드: `arduino/pixel_subject_sensor/pixel_subject_sensor.ino`
+- 개발용 시뮬레이터: `?sim=1` → 우측 상단 0–5·FACE 버튼, 키보드 0–5·F

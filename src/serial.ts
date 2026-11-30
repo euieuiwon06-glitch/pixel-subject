@@ -1,14 +1,23 @@
-// Arduino UNO + SEN0626 얼굴 감지 센서를 Web Serial API로 읽는다.
-// 아두이노는 줄 단위로 FACE_ON / FACE_OFF / SENSOR_ERROR 를 보낸다.
+// Arduino UNO + SEN0626 얼굴·손동작 감지 센서를 Web Serial API로 읽는다.
+// 아두이노는 줄 단위로 FACE_ON / FACE_OFF / GESTURE:0~5 / SENSOR_ERROR 를 보낸다.
+// (arduino/pixel_subject_sensor/pixel_subject_sensor.ino)
+
+import { isGesture, type GestureId } from './gesture';
 
 export const BAUD_RATE = 115200;
-export const DEBOUNCE_MS = 500;
+export const DEBOUNCE_MS = 500;          // 얼굴 신호
+export const GESTURE_DEBOUNCE_MS = 350;  // 손동작이 나타나거나 다른 손동작으로 바뀔 때
+export const GESTURE_OFF_MS = 700;       // 손동작이 사라질 때 — 한두 번 놓쳐도 깜빡이지 않게 더 길게
 
 export type SensorState = 'unsupported' | 'idle' | 'connecting' | 'connected' | 'error';
 
 export type SensorEvents = {
   /** 500ms 동안 유지된 얼굴 상태가 바뀔 때만 호출된다 (같은 신호 반복은 무시). */
   onFace: (present: boolean) => void;
+  /** 디바운스를 통과한 손동작 번호가 바뀔 때만 호출된다. 0 = 미감지. */
+  onGesture: (id: GestureId) => void;
+  /** 받은 줄 그대로 (디버그 표시용) */
+  onLine?: (line: string) => void;
   onState: (state: SensorState, detail?: string) => void;
 };
 
@@ -22,6 +31,32 @@ type WSerial = EventTarget & {
   requestPort(options?: object): Promise<WSPort>;
 };
 
+/**
+ * 같은 값이 delay(ms) 동안 유지돼야 확정한다. 이미 확정된 값이 반복되면 무시하고,
+ * 확정 대기 중인 값이 반복돼도 타이머를 다시 걸지 않는다.
+ */
+class Debounced<T> {
+  stable: T | null = null;
+  private pending: T | null = null;
+  private timer = 0;
+  constructor(private delay: (next: T) => number, private emit: (v: T) => void) {}
+
+  push(v: T) {
+    if (v === this.stable) { this.cancel(); return; }
+    if (v === this.pending) return;
+    this.cancel();
+    this.pending = v;
+    this.timer = window.setTimeout(() => {
+      this.pending = null;
+      this.stable = v;
+      this.emit(v);
+    }, this.delay(v));
+  }
+
+  private cancel() { clearTimeout(this.timer); this.pending = null; }
+  reset() { this.cancel(); this.stable = null; }
+}
+
 const serialApi = (): WSerial | null =>
   'serial' in navigator ? (navigator as unknown as { serial: WSerial }).serial : null;
 
@@ -31,9 +66,8 @@ export class FaceSensor {
   private port: WSPort | null = null;
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private closing = false;
-  private stable: boolean | null = null;   // 디바운스를 통과한 상태
-  private pending: boolean | null = null;  // 확정 대기 중인 상태
-  private timer = 0;
+  private face = new Debounced<boolean>(() => DEBOUNCE_MS, v => this.ev.onFace(v));
+  private gesture = new Debounced<GestureId>(v => (v ? GESTURE_DEBOUNCE_MS : GESTURE_OFF_MS), v => this.ev.onGesture(v));
   private _state: SensorState;
 
   constructor(private ev: SensorEvents) {
@@ -132,39 +166,30 @@ export class FaceSensor {
     }
   };
 
-  private handleLine(msg: string) {
-    switch (msg) {
-      case 'FACE_ON': this.signal(true); break;
-      case 'FACE_OFF': this.signal(false); break;
-      case 'SENSOR_ERROR':
-        this.resetDebounce();
-        this.setState('error', '센서 통신 오류');
-        break;
-      default: return; // 알 수 없는 줄(부팅 메시지 등)은 무시
-    }
-    if (msg !== 'SENSOR_ERROR' && this._state === 'error') this.setState('connected');
-  }
+  /** 개발용 시뮬레이터도 이 경로로 넣는다 → 실제 센서와 같은 파싱·디바운스를 거친다. */
+  inject(line: string) { this.handleLine(line.trim()); }
 
-  /** 신호가 500ms 동안 유지돼야 상태를 바꾼다. 같은 신호가 반복돼도 타이머를 다시 걸지 않는다. */
-  private signal(face: boolean) {
-    if (face === this.stable) {
-      if (this.pending !== null) { clearTimeout(this.timer); this.pending = null; }
+  private handleLine(msg: string) {
+    if (!msg) return;
+    if (msg === 'SENSOR_ERROR') {
+      this.ev.onLine?.(msg);
+      this.resetDebounce();
+      this.setState('error', '센서 통신 오류');
       return;
     }
-    if (face === this.pending) return;
-    clearTimeout(this.timer);
-    this.pending = face;
-    this.timer = window.setTimeout(() => {
-      this.pending = null;
-      this.stable = face;
-      this.ev.onFace(face);
-    }, DEBOUNCE_MS);
+    if (msg === 'FACE_ON' || msg === 'FACE_OFF') this.face.push(msg === 'FACE_ON');
+    else if (msg.startsWith('GESTURE:')) {
+      const g = Number(msg.slice(8));
+      if (!isGesture(g)) return;
+      this.gesture.push(g);
+    } else return; // 알 수 없는 줄(부팅 메시지 등)은 무시
+    this.ev.onLine?.(msg);
+    if (this._state === 'error' && this.port) this.setState('connected');
   }
 
   private resetDebounce() {
-    clearTimeout(this.timer);
-    this.pending = null;
-    this.stable = null;
+    this.face.reset();
+    this.gesture.reset();
   }
 
   private setState(s: SensorState, detail?: string) {

@@ -33,6 +33,8 @@ export class Particles {
   private head = new Int32Array(0);
   private link = new Int32Array(0);
   private framesWithSubject = 0;
+  /** 처음 나타날 때 픽셀이 흩어져 있던 거리 배율. 손동작 그래픽은 더 멀리서 모인다. */
+  birthSpread = 1;
 
   /** 그리드가 바뀌면 호출. 기존 픽셀은 흩어지며 사라지고 새 그리드에서 다시 모인다. */
   reset(field: Field, p: Params, rm: number) {
@@ -152,7 +154,7 @@ export class Particles {
       const tx = field.ox + ((c % cols) + 0.5) * cs, ty = field.oy + (((c / cols) | 0) + 0.5) * cs;
       const a = Math.random() * TAU;
       const rr = Math.random();
-      const r = cs * (fresh ? 1.5 + rr * rr * 16 : 0.6 + rr * rr * 3.5);
+      const r = cs * (fresh ? (1.5 + rr * rr * 16) * this.birthSpread : 0.6 + rr * rr * 3.5);
       const back = fresh ? 0 : Math.random() * 2.5;
       this.x[s] = this.px[s] = tx + Math.cos(a) * r - (dsx / dl) * back * Math.min(dl, cs * 3);
       this.y[s] = this.py[s] = ty + Math.sin(a) * r - (dsy / dl) * back * Math.min(dl, cs * 3);
@@ -207,6 +209,79 @@ export class Particles {
         }
       }
     }
+  }
+
+  /**
+   * 목표 모양이 통째로 바뀔 때(손동작 전환): 지금 있는 픽셀을 새 모양의 셀에 다시 배정해
+   * 픽셀들이 이동하면서 새 형태로 바뀌게 한다. field에는 이미 새 모양이 들어 있어야 한다.
+   * 1) 가까운 셀부터(반경 0→R) 이어 받고  2) 남은 픽셀·셀은 순서대로 짝지어 멀리 이동시킨다.
+   * 짝이 없는 픽셀은 떠다니다 사라지고, 빈 셀은 다음 assign()에서 근처에 새로 생긴다.
+   */
+  morph(field: Field, p: Params, rm: number) {
+    const { n, cols, rows, on } = field;
+    if (this.owner.length !== n) return;
+    const old = this.owner, next = this.nextOwner;
+    next.fill(-1);
+    const cells: number[] = [];
+    for (let c = 0; c < n; c++) if (on[c]) cells.push(c);
+    for (let i = cells.length - 1; i > 0; i--) { // 줄무늬가 생기지 않게 처리 순서를 섞는다
+      const j = (Math.random() * (i + 1)) | 0;
+      const t = cells[i]; cells[i] = cells[j]; cells[j] = t;
+    }
+    const take = (c: number, r: number) => {
+      const cx = c % cols, cy = (c / cols) | 0;
+      for (let y = cy - r; y <= cy + r; y++) {
+        if (y < 0 || y >= rows) continue;
+        const ring = y === cy - r || y === cy + r;
+        for (let x = cx - r; x <= cx + r; x += ring || r === 0 ? 1 : 2 * r) {
+          if (x < 0 || x >= cols) continue;
+          const g = y * cols + x, q = old[g];
+          if (q >= 0) { old[g] = -1; return q; }
+        }
+      }
+      return -1;
+    };
+    let pending = cells;
+    for (let r = 0; r <= 5 && pending.length; r++) {
+      const rest: number[] = [];
+      for (const c of pending) {
+        const q = take(c, r);
+        if (q >= 0) { next[c] = q; this.cell[q] = c; } else rest.push(c);
+      }
+      pending = rest;
+    }
+    const left: number[] = [];
+    for (let c = 0; c < n; c++) if (old[c] >= 0) { left.push(old[c]); old[c] = -1; }
+    pending.sort((a, b) => a - b);
+    const M = pending.length, N = left.length;
+    const used = new Uint8Array(N);
+    if (M && N) {
+      if (N >= M) for (let j = 0; j < M; j++) { const k = Math.floor((j * N) / M); used[k] = 1; next[pending[j]] = left[k]; this.cell[left[k]] = pending[j]; }
+      else for (let k = 0; k < N; k++) { const c = pending[Math.floor((k * M) / N)]; used[k] = 1; next[c] = left[k]; this.cell[left[k]] = c; }
+    }
+    // 짝이 없는 픽셀은 제자리에서 꺼지지 않고 살짝 흩어지며 사라진다
+    for (let k = 0; k < N; k++) {
+      if (used[k]) continue;
+      const q = left[k], a = Math.random() * TAU, sp = field.cs * (0.08 + Math.random() * 0.22) * rm;
+      this.release(q, p, rm, 0.8 + Math.random() * 0.6);
+      this.vx[q] = Math.cos(a) * sp; this.vy[q] = Math.sin(a) * sp;
+    }
+    this.owner = next; this.nextOwner = old;
+  }
+
+  /** 모든 픽셀을 놓아주며 (cx, cy)에서 바깥쪽으로 천천히 흩뿌린다. 손동작이 사라질 때. */
+  disperse(cx: number, cy: number, cs: number, p: Params, rm: number) {
+    for (let q = 0; q < this.cap; q++) {
+      if (this.state[q] !== OWNED) continue;
+      this.release(q, p, rm, 1.2 + Math.random() * 0.9);
+      let dx = this.x[q] - cx, dy = this.y[q] - cy;
+      const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
+      const a = Math.random() * TAU, sp = cs * (0.1 + Math.random() * 0.4) * rm;
+      this.vx[q] = dx * sp + Math.cos(a) * cs * 0.1;
+      this.vy[q] = dy * sp + Math.sin(a) * cs * 0.1;
+    }
+    this.owner.fill(-1);
+    this.framesWithSubject = 0;
   }
 
   private claimNear(c: number, cols: number, rows: number, R: number): number {

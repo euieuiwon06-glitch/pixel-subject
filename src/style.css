@@ -123,3 +123,30 @@ video {
 }
 
 .sensor-note[hidden] { display: none; }
+
+/* 센서 수신 상태 (연결 중 또는 ?sim=1 일 때만) */
+.sensor-readout {
+  margin: 0;
+  padding: 6px 8px;
+  min-width: 168px;
+  background: #000;
+  border: 1px solid #222;
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.5;
+  color: #8c8c8c;
+  white-space: pre;
+}
+
+.sensor-readout[hidden] { display: none; }
+
+/* 개발용 손동작 시뮬레이터 (?sim=1) */
+.sensor-sim {
+  display: flex;
+  gap: 4px;
+}
+
+.sensor .sensor-sim button {
+  padding: 3px 6px;
+  min-width: 22px;
+}

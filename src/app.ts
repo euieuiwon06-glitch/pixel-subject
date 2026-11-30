@@ -5,7 +5,9 @@ import { DEFAULTS, type Params } from './params';
 import { Particles, STRIDE } from './particles';
 import { createRenderer, type Renderer } from './renderer';
 import { PersonSegmenter } from './segmenter';
+import { GESTURES, HandLayer, type GestureId } from './gesture';
 import { FaceSensor, type SensorState } from './serial';
+import { createSimulator } from './sim';
 import { clamp } from './util';
 
 const STEP_MS = 1000 / 60;
@@ -13,6 +15,8 @@ const MAX_DPR = 1.5;
 // 얼굴 센서 신호에 따른 인물 그래픽 페이드 시간
 const FADE_IN_MS = 900;
 const FADE_OUT_MS = 1600;
+// 손동작 그래픽이 떠 있는 동안 인물은 이만큼 어둡게 물러난다
+const PERSON_DIM_WITH_HAND = 0.3;
 
 const PRIVACY = '영상은 이 브라우저 안에서만 처리되며 저장하거나 전송하지 않습니다.';
 const CAMERA_MESSAGES: Record<CameraError['kind'], string> = {
@@ -44,6 +48,15 @@ export class PixelMirror {
   private noteTimer = 0;
   private sensorFace: boolean | null = null;
   private presence = 1;        // 0..1 선형 진행값 (그릴 때 smoothstep)
+  private personDim = 1;
+  // 손동작(SEN0626) → 화면 중앙의 손 픽셀 그래픽
+  private hand = new HandLayer();
+  private hp: Params = { ...DEFAULTS };   // 손 레이어용 파라미터 (스프링만 조금 부드럽게)
+  private sensorGesture: GestureId = 0;
+  private lastLine = '';
+  private readout = document.createElement('pre');
+  private simOn = false;
+  private simDestroy: (() => void) | null = null;
 
   private analysis = document.createElement('canvas');
   private actx = this.analysis.getContext('2d', { willReadFrequently: true })!;
@@ -73,14 +86,21 @@ export class PixelMirror {
     this.status.setAttribute('aria-live', 'polite');
     this.canvas.setAttribute('aria-label', '카메라 앞 사람을 흑백 픽셀로 보여 주는 화면');
     root.append(this.canvas, this.video, this.status);
-    this.sensor = new FaceSensor({ onFace: this.onFace, onState: this.onSensorState });
+    this.sensor = new FaceSensor({
+      onFace: this.onFace,
+      onGesture: this.onGesture,
+      onLine: line => { this.lastLine = line; this.renderSensorUi(); },
+      onState: this.onSensorState,
+    });
     this.renderer = createRenderer(this.canvas);
 
     this.rm = this.mql.matches ? 0.4 : 1;
     this.mql.addEventListener('change', this.onMotionPref);
     addEventListener('resize', this.onResize);
 
-    if (new URLSearchParams(location.search).get('debug') === '1') {
+    const q = new URLSearchParams(location.search);
+    this.simOn = q.get('sim') === '1';
+    if (q.get('debug') === '1') {
       this.debug = new DebugPanel(root, this.params, key => {
         if (key === 'pixelSize') { this.autoScale = 1; this.relayout(); }
       });
@@ -90,6 +110,9 @@ export class PixelMirror {
 
   async start() {
     this.loadModel();
+    // 카메라가 없어도 손동작 그래픽은 그려야 하므로 렌더 루프는 먼저 돌린다
+    this.relayout();
+    if (!this.raf) this.raf = requestAnimationFrame(this.frame);
     await this.startCamera();
   }
 
@@ -163,9 +186,12 @@ export class PixelMirror {
       if (this.sensor.connected) void this.sensor.disconnect();
       else void this.sensor.connect();
     });
-    ui.append(btn, note);
+    this.readout.className = 'sensor-readout';
+    this.readout.setAttribute('aria-label', '센서 수신 상태');
+    ui.append(btn, this.readout, note);
+    if (this.simOn) this.simDestroy = createSimulator(ui, line => this.sensor.inject(line));
     // Web Serial 미지원 브라우저(Firefox·Safari 등)에서는 버튼을 숨기고 기존 작동만 한다
-    ui.hidden = this.sensor.state === 'unsupported';
+    if (this.sensor.state === 'unsupported') { btn.hidden = true; ui.hidden = !this.simOn; }
     root.append(ui);
     this.renderSensorUi();
   }
@@ -181,6 +207,20 @@ export class PixelMirror {
       : s === 'connected' ? (this.sensorFace === null ? 'Arduino · waiting' : this.sensorFace ? 'Arduino · face' : 'Arduino · no face')
       : 'Arduino Connect';
     btn.title = this.sensor.connected ? '눌러서 아두이노 연결 해제' : 'USB로 연결된 아두이노의 COM 포트 선택';
+
+    // 작은 디버그 표시: 연결 중이거나 시뮬레이터를 켰을 때만
+    const ro = this.readout;
+    ro.hidden = !(this.sensor.connected || this.simOn);
+    if (!ro.hidden) {
+      const g = this.sensorGesture;
+      const face = this.sensorFace === null ? '-' : this.sensorFace ? 'ON' : 'OFF';
+      ro.textContent =
+        `face    ${face}
+` +
+        `gesture ${g ? `${g} ${GESTURES[g].name} · ${GESTURES[g].label}` : '0 none'}
+` +
+        `rx      ${this.lastLine || '-'}`;
+    }
   }
 
   private showSensorNote(text: string) {
@@ -195,9 +235,24 @@ export class PixelMirror {
     this.renderSensorUi();
   };
 
+  private onGesture = (id: GestureId) => {
+    this.sensorGesture = id;
+    this.hand.set(id, this.syncHandParams(), this.rm);
+    this.renderSensorUi();
+  };
+
+  private syncHandParams() {
+    Object.assign(this.hp, this.params);
+    this.hp.spring = this.params.spring * 0.8;
+    return this.hp;
+  }
+
   private onSensorState = (state: SensorState, detail?: string) => {
-    // 연결 해제·통신 오류면 센서 신호를 버리고 기존 작동(항상 표시)으로 돌아간다
-    if (state !== 'connected') this.sensorFace = null;
+    // 연결 해제·통신 오류면 센서 신호를 버리고 기존 작동(항상 표시)으로 돌아간다. 손 그래픽은 흩어진다.
+    if (state !== 'connected') {
+      this.sensorFace = null;
+      if (state !== 'connecting') this.onGesture(0);
+    }
     if (detail) this.showSensorNote(detail);
     else if (state === 'connected') { clearTimeout(this.noteTimer); this.sensorNote.hidden = true; }
     this.renderSensorUi();
@@ -209,7 +264,10 @@ export class PixelMirror {
     if (this.presence < target) this.presence = Math.min(target, this.presence + dt / FADE_IN_MS);
     else if (this.presence > target) this.presence = Math.max(target, this.presence - dt / FADE_OUT_MS);
     const p = this.presence;
-    return p * p * (3 - 2 * p);
+    // 손동작이 떠 있으면 인물은 서서히 어둡게 (손이 잘 보이도록)
+    const dimT = this.hand.id ? PERSON_DIM_WITH_HAND : 1;
+    this.personDim += (dimT - this.personDim) * Math.min(1, dt / 350);
+    return p * p * (3 - 2 * p) * this.personDim;
   }
 
   private onMotionPref = () => { this.rm = this.mql.matches ? 0.4 : 1; };
@@ -231,7 +289,9 @@ export class PixelMirror {
     this.renderer.resize(W, H);
     this.field.layout(W, H, cs, vw, vh);
     this.particles.reset(this.field, this.params, this.rm);
-    if (this.buf.length < this.particles.cap * STRIDE) this.buf = new Float32Array(this.particles.cap * STRIDE);
+    this.hand.layout(W, H, cs, this.syncHandParams(), this.rm);
+    const need = (this.particles.cap + this.hand.cap) * STRIDE;
+    if (this.buf.length < need) this.buf = new Float32Array(need);
 
     // 분석 해상도: 화면에 보이는 영역에서 셀 하나당 약 1샘플
     const aw = Math.round(clamp(this.field.cols / this.field.visibleU, 160, Math.min(512, vw)));
@@ -253,12 +313,15 @@ export class PixelMirror {
       this.tick(now);
 
     const f = this.field;
+    const hp = this.syncHandParams();
+    this.hand.update(now, hp, this.rm, this.dpr);
     const m = clamp(Math.hypot(f.velX, f.velY) / (this.params.motionThreshold * this.dpr), 0, 1);
     this.acc = Math.min(this.acc + dt, STEP_MS * 4);
     while (this.acc >= STEP_MS) {
       // 움직임은 빠르게 올라가고 천천히 가라앉는다 → 멈춘 뒤 서서히 다시 모임
       this.motionS += (m - this.motionS) * (m > this.motionS ? 0.25 : 0.035);
       this.particles.step(f, this.params, this.motionS);
+      this.hand.step(hp);
       this.acc -= STEP_MS;
     }
 
@@ -268,10 +331,13 @@ export class PixelMirror {
     const vis = this.updatePresence(Math.min(dt, 100));
     if (vis <= 0) count = 0;
     else if (vis < 1) for (let i = 0, k = 4; i < count; i++, k += STRIDE) this.buf[k] *= vis;
+    const personCount = count;
+    // 손동작 픽셀은 인물 위에 그린다 (같은 버퍼 뒤쪽)
+    count += this.hand.fill(this.buf.subarray(count * STRIDE), hp, now, this.acc / STEP_MS);
     if (this.debug) {
       // 디버그: 렌더된 픽셀 무게중심 기록 (흔들림 측정용)
       let sx = 0, sy = 0, sw = 0;
-      for (let i = 0, k = 0; i < count; i++, k += STRIDE) { const w = this.buf[k + 4]; sx += this.buf[k] * w; sy += this.buf[k + 1] * w; sw += w; }
+      for (let i = 0, k = 0; i < personCount; i++, k += STRIDE) { const w = this.buf[k + 4]; sx += this.buf[k] * w; sy += this.buf[k + 1] * w; sw += w; }
       const tr = ((window as unknown as { __trace?: number[][] }).__trace ??= []);
       if (sw) tr.push([now, sx / sw, sy / sw, f.cx, f.dx, f.shiftX, count]);
       if (tr.length > 2000) tr.shift();
@@ -280,7 +346,7 @@ export class PixelMirror {
 
     this.debug?.update(now, {
       fps: this.fps.toFixed(0),
-      pixels: count,
+      pixels: `${personCount} + hand ${count - personCount}`,
       pool: `${this.particles.live}/${this.particles.cap}`,
       grid: `${f.cols}x${f.rows} @${f.cs}px`,
       analysis: `${this.analysis.width}x${this.analysis.height}`,
@@ -288,6 +354,7 @@ export class PixelMirror {
       motion: this.motionS.toFixed(2),
       renderer: this.renderer.kind,
       reduced: this.rm < 1 ? 'yes' : 'no',
+      gesture: `${this.hand.id}${this.hand.id ? ' ' + GESTURES[this.hand.id].name : ''} pool ${this.hand.particles.live}/${this.hand.cap}`,
       sensor: `${this.sensor.state} ${this.sensorFace === null ? '-' : this.sensorFace ? 'FACE_ON' : 'FACE_OFF'} ${this.presence.toFixed(2)}`,
     });
   };
@@ -329,6 +396,7 @@ export class PixelMirror {
     this.mql.removeEventListener('change', this.onMotionPref);
     clearTimeout(this.noteTimer);
     this.sensor.destroy();
+    this.simDestroy?.();
     this.sensorUi.remove();
     stopStream(this.stream);
     this.stream = null;

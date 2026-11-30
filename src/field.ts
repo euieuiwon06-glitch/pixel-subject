@@ -168,6 +168,28 @@ export class Field {
     this.prevOn.set(on);
   }
 
+  /**
+   * 카메라 대신 미리 그린 그림(셀 단위 마스크·밝기)을 넣는다. 손동작 픽셀 그래픽용.
+   * 회색 단계·디더링은 카메라 인물과 같은 computeGray를 그대로 거친다.
+   */
+  paint(mask: Uint8Array, lum: Float32Array, p: Params) {
+    const { n, cols, cs } = this;
+    this.on.set(mask.subarray(0, n));
+    this.lum.set(lum.subarray(0, n));
+    this.motion.fill(0);
+    this.computeEdges();
+    let cnt = 0, sx = 0, sy = 0;
+    for (let i = 0; i < n; i++) if (this.on[i]) { cnt++; sx += i % cols; sy += (i / cols) | 0; }
+    this.count = cnt;
+    this.hasSubject = cnt > 24;
+    if (cnt) { this.cx = this.ox + (sx / cnt + 0.5) * cs; this.cy = this.oy + (sy / cnt + 0.5) * cs; }
+    this.shiftX = this.shiftY = this.dx = this.dy = this.velX = this.velY = 0;
+    this.prevCount = 0;
+    this.computeGray(p.contrast, p.toneLevels, p.dither, 1);
+    this.prevOn.set(this.on);
+    this.prevLum.set(this.lum);
+  }
+
   /** 이전 깊이 지도를 (sx, sy) 셀만큼 옮겼을 때 현재 깊이 지도와 차이(SAD)가 가장 작은 이동량. */
   private matchShift(depth: Float32Array): [number, number] {
     const { cols, rows, prevIdx, prevW, prevCount } = this;
@@ -281,7 +303,7 @@ export class Field {
   }
 
   private hist = new Uint32Array(64);
-  private computeGray(contrast: number, levels: number, dither: number) {
+  private computeGray(contrast: number, levels: number, dither: number, rate = 0.08) {
     const { n, on, lum, gray, hist } = this;
     hist.fill(0);
     let total = 0;
@@ -294,8 +316,8 @@ export class Field {
         if (acc >= total * 0.97) { hi = b; break; }
       }
       const loV = lo / 64, hiV = Math.max((hi + 1) / 64, loV + 0.2);
-      this.lo += (loV - this.lo) * 0.08;
-      this.hi += (hiV - this.hi) * 0.08;
+      this.lo += (loV - this.lo) * rate;
+      this.hi += (hiV - this.hi) * rate;
     }
     // 픽셀 그래픽: 몇 단계의 평평한 회색 + 4x4 Bayer 순서 디더링.
     // 디더 패턴은 셀 좌표에 고정돼 있어 흔들리지 않고, 단계 전환에는 히스테리시스를 둔다.
