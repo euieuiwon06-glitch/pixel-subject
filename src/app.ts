@@ -243,7 +243,7 @@ export class PixelMirror {
 
   private syncHandParams() {
     Object.assign(this.hp, this.params);
-    this.hp.spring = this.params.spring * 0.8;
+    this.hp.spring = this.params.spring * 1.1; // 손은 조금 빨리 모이게
     return this.hp;
   }
 

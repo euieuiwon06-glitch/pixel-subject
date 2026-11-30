@@ -163,7 +163,7 @@ export class HandLayer {
   private lastAssign = -1e9;
 
   constructor() {
-    this.particles.birthSpread = 2.6; // 흩어진 픽셀들이 더 멀리서 모인다
+    this.particles.birthSpread = 1.7; // 흩어진 픽셀들이 모인다 (크면 형상이 늦게 완성됨)
   }
 
   get cap() { return this.particles.cap; }

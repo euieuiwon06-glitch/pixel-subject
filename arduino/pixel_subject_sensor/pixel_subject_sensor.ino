@@ -19,6 +19,11 @@
 #define REG_GESTURE 0x0E
 
 const uint8_t ERROR_LIMIT = 5;  // 연속 실패 횟수
+
+// 반응 속도: 레지스터 요청 후 응답 대기(ms). 원래 코드는 100 → 한 바퀴 0.3초 이상 걸려 그래픽이 늦게 떴다.
+// 공식 라이브러리는 5ms를 쓴다. SENSOR_ERROR가 자주 뜨면 이 값을 50 → 100으로 되돌린다.
+const unsigned long READ_WAIT_MS = 20;
+const unsigned long LOOP_WAIT_MS = 30;
 uint8_t errorCount = 0;
 
 // CRC 계산
@@ -52,7 +57,7 @@ bool readReg(uint16_t reg, uint16_t &value) {
   if (Wire.endTransmission() != 0)
     return false;
 
-  delay(100);
+  delay(READ_WAIT_MS);
 
   if (Wire.requestFrom(ADDR, 3) != 3)
     return false;
@@ -179,5 +184,5 @@ void loop() {
   Serial.print("GESTURE:");
   Serial.println(gesture);
 
-  delay(100);
+  delay(LOOP_WAIT_MS);
 }

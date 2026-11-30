@@ -6,7 +6,8 @@ import { isGesture, type GestureId } from './gesture';
 
 export const BAUD_RATE = 115200;
 export const DEBOUNCE_MS = 500;          // 얼굴 신호
-export const GESTURE_DEBOUNCE_MS = 350;  // 손동작이 나타나거나 다른 손동작으로 바뀔 때
+export const GESTURE_DEBOUNCE_MS = 250;  // 손동작이 나타나거나 다른 손동작으로 바뀔 때
+export const ERROR_GRACE_MS = 1500;      // SENSOR_ERROR 뒤 이 시간 안에 정상 데이터가 오면 오류로 보지 않는다
 export const GESTURE_OFF_MS = 700;       // 손동작이 사라질 때 — 한두 번 놓쳐도 깜빡이지 않게 더 길게
 
 export type SensorState = 'unsupported' | 'idle' | 'connecting' | 'connected' | 'error';
@@ -67,6 +68,7 @@ export class FaceSensor {
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private closing = false;
   private face = new Debounced<boolean>(() => DEBOUNCE_MS, v => this.ev.onFace(v));
+  private errorTimer = 0;
   private gesture = new Debounced<GestureId>(v => (v ? GESTURE_DEBOUNCE_MS : GESTURE_OFF_MS), v => this.ev.onGesture(v));
   private _state: SensorState;
 
@@ -172,11 +174,17 @@ export class FaceSensor {
   private handleLine(msg: string) {
     if (!msg) return;
     if (msg === 'SENSOR_ERROR') {
+      // 한두 번 섞인 오류로 판정을 리셋하면 손 그래픽이 늦게 뜨거나 깜빡인다.
+      // 오류 뒤 ERROR_GRACE_MS 동안 정상 데이터가 안 올 때만 오류 상태로 바꾼다.
       this.ev.onLine?.(msg);
-      this.resetDebounce();
-      this.setState('error', '센서 통신 오류');
+      if (!this.errorTimer) this.errorTimer = window.setTimeout(() => {
+        this.errorTimer = 0;
+        this.resetDebounce();
+        this.setState('error', '센서 통신 오류');
+      }, ERROR_GRACE_MS);
       return;
     }
+    clearTimeout(this.errorTimer); this.errorTimer = 0;
     if (msg === 'FACE_ON' || msg === 'FACE_OFF') this.face.push(msg === 'FACE_ON');
     else if (msg.startsWith('GESTURE:')) {
       const g = Number(msg.slice(8));
@@ -188,6 +196,7 @@ export class FaceSensor {
   }
 
   private resetDebounce() {
+    clearTimeout(this.errorTimer); this.errorTimer = 0;
     this.face.reset();
     this.gesture.reset();
   }
