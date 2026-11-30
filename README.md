@@ -116,6 +116,6 @@ Arduino UNO + SEN0626 얼굴 감지 센서를 USB로 연결하면 Web Serial API
 
 - 번호는 DFRobot_GestureFaceDetection 공식 라이브러리 `getGestureType()` 기준.
 - 디바운스: 나타남·전환 350ms, 사라짐 700ms. 같은 번호가 반복돼도 다시 시작하지 않는다.
-- 손이 떠 있는 동안 인물은 30% 밝기로 물러난다.
+- 아두이노가 연결된 동안(또는 ?sim=1)에는 웹캠 인물 픽셀을 끄고 손 그래픽만 보인다. 연결 전에는 기존처럼 인물을 보여 준다.
 - 아두이노 코드: `arduino/pixel_subject_sensor/pixel_subject_sensor.ino`
 - 개발용 시뮬레이터: `?sim=1` → 우측 상단 0–5·FACE 버튼, 키보드 0–5·F

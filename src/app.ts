@@ -260,7 +260,9 @@ export class PixelMirror {
 
   /** 센서가 FACE_OFF면 0, 그 외(FACE_ON·미연결·오류)는 1을 향해 부드럽게 움직인다. */
   private updatePresence(dt: number) {
-    const target = this.sensorFace === false ? 0 : 1;
+    // 센서가 연결돼 있으면(또는 시뮬레이터) 웹캠 인물 픽셀은 끄고 손 그래픽만 보인다.
+    // 연결 전에는 기존처럼 인물을 보여 준다.
+    const target = this.sensor.connected || this.simOn || this.sensorFace === false ? 0 : 1;
     if (this.presence < target) this.presence = Math.min(target, this.presence + dt / FADE_IN_MS);
     else if (this.presence > target) this.presence = Math.max(target, this.presence - dt / FADE_OUT_MS);
     const p = this.presence;
@@ -309,7 +311,8 @@ export class PixelMirror {
     this.monitor(dt);
 
     const v = this.video;
-    if (this.seg && v.readyState >= 2 && now - this.lastTick >= this.segInterval && v.currentTime !== this.lastVT)
+    // 인물이 완전히 꺼져 있으면 인물 인식도 쉬어서 손 그래픽을 더 매끄럽게
+    if (this.seg && this.presence > 0 && v.readyState >= 2 && now - this.lastTick >= this.segInterval && v.currentTime !== this.lastVT)
       this.tick(now);
 
     const f = this.field;
