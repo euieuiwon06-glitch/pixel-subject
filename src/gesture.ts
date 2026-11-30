@@ -21,21 +21,43 @@ export const isGesture = (n: number): n is GestureId => Number.isInteger(n) && n
 // 화면 셀 그리드에 그대로 찍는다. 결과는 셀 하나 = 픽셀 하나인 픽셀아트 실루엣.
 // sep 가 켜진 부품끼리 맞닿는 곳에는 어두운 선을 넣어 손가락을 구분한다.
 
-type Part = { sd: (x: number, y: number) => number; tone: number; z: number; sep: boolean };
+// detail: 부품 안쪽 밝기 배율(마디 주름 등). 1이면 그대로.
+type Part = { sd: (x: number, y: number) => number; tone: number; z: number; sep: boolean; detail?: (x: number, y: number) => number };
 
-const SKIN = 0.86, THUMB = 0.9, PALM = 0.74, CURL = 0.62, WRIST = 0.52, LINE = 0.2;
+const SKIN = 0.86, THUMB = 0.9, PALM = 0.74, CURL = 0.62, WRIST = 0.52, LINE = 0.2, CREASE = 0.5, NAIL = 1;
 
-function cap(ax: number, ay: number, bx: number, by: number, r: number, tone = SKIN, z = 2, sep = true): Part {
-  const bax = bx - ax, bay = by - ay, bb = bax * bax + bay * bay;
+// 손 레이어 픽셀 크기 = 인물 픽셀 크기 × 이 값. 작을수록 촘촘하고 디테일이 산다.
+export const HAND_PIXEL_SCALE = 0.5;
+
+/** 캡슐(a=손가락 뿌리 → b=끝). joints = 마디 주름 위치(뿌리 0 → 끝 1). */
+function cap(ax: number, ay: number, bx: number, by: number, r: number, tone = SKIN, z = 2, sep = true, joints: number[] = []): Part {
+  const bax = bx - ax, bay = by - ay, bb = bax * bax + bay * bay, len = Math.sqrt(bb);
+  const hOf = (x: number, y: number) => Math.max(0, Math.min(1, ((x - ax) * bax + (y - ay) * bay) / bb));
   return {
     tone, z, sep,
     sd: (x, y) => {
-      const pax = x - ax, pay = y - ay;
-      const h = Math.max(0, Math.min(1, (pax * bax + pay * bay) / bb));
-      return Math.hypot(pax - bax * h, pay - bay * h) - r;
+      const h = hOf(x, y);
+      return Math.hypot(x - ax - bax * h, y - ay - bay * h) - r;
     },
+    detail: joints.length
+      ? (x, y) => {
+          const h = hOf(x, y);
+          for (const j of joints) if (Math.abs(h - j) * len < 0.02) return 0.72;
+          return 1;
+        }
+      : undefined,
   };
 }
+
+const FINGER = [0.4, 0.68];   // 펼친 손가락 마디 주름
+const finger = (ax: number, ay: number, bx: number, by: number, r: number) => cap(ax, ay, bx, by, r, SKIN, 2, true, FINGER);
+/** 손바닥 손금·손톱 같은 그림 요소: 실루엣 안쪽에만 둔다. */
+const mark = (ax: number, ay: number, bx: number, by: number, w: number, tone = CREASE, z = 1.5) => cap(ax, ay, bx, by, w, tone, z, false);
+const palmLines = () => [
+  mark(-0.02, 0.16, 0.36, 0.1, 0.016),            // 감정선
+  mark(-0.34, 0.2, 0.1, 0.26, 0.016),             // 두뇌선
+  mark(-0.2, 0.06, -0.24, 0.34, 0.016), mark(-0.24, 0.34, -0.14, 0.6, 0.016), // 생명선
+];
 
 function box(cx: number, cy: number, hw: number, hh: number, r: number, tone: number, z: number, sep = false): Part {
   return {
@@ -63,31 +85,35 @@ const SHAPES: Record<Exclude<GestureId, 0>, () => Part[]> = {
     cap(-0.08, 0.11, 0.45, 0.11, 0.105),
     cap(-0.06, 0.32, 0.44, 0.32, 0.1),
     cap(-0.02, 0.52, 0.4, 0.52, 0.095),
-    cap(-0.25, 0.16, -0.22, -0.84, 0.16, THUMB, 3),
+    cap(-0.25, 0.16, -0.22, -0.84, 0.16, THUMB, 3, true, [0.5]),
+    box(-0.205, -0.78, 0.085, 0.1, 0.06, NAIL, 4),    // 엄지 손톱
+    mark(-0.29, -0.68, -0.13, -0.68, 0.014, CREASE, 4.5),
   ],
   // 2 OK 👌 — 엄지·검지 고리 + 나머지 세 손가락 펼침
   2: () => [
     wrist(), palm(),
+    ...palmLines(),
     ring(-0.42, -0.24, 0.25, 0.095),
     cap(-0.3, 0.5, -0.5, 0.04, 0.12, THUMB, 3),
-    cap(-0.05, 0.0, -0.04, -0.92, 0.1),
-    cap(0.15, 0.02, 0.24, -0.82, 0.095),
-    cap(0.33, 0.1, 0.5, -0.58, 0.085),
+    finger(-0.05, 0.0, -0.04, -0.92, 0.1),
+    finger(0.15, 0.02, 0.24, -0.82, 0.095),
+    finger(0.33, 0.1, 0.5, -0.58, 0.085),
   ],
   // 3 STOP 🤚 — 다섯 손가락을 모두 펼친 손바닥
   3: () => [
     wrist(), palm(),
-    cap(-0.27, 0.0, -0.44, -0.78, 0.1),
-    cap(-0.06, -0.02, -0.08, -0.94, 0.1),
-    cap(0.14, 0.0, 0.23, -0.86, 0.095),
-    cap(0.32, 0.08, 0.52, -0.6, 0.085),
-    cap(-0.3, 0.46, -0.82, 0.0, 0.115, THUMB, 2),
+    ...palmLines(),
+    finger(-0.27, 0.0, -0.44, -0.78, 0.1),
+    finger(-0.06, -0.02, -0.08, -0.94, 0.1),
+    finger(0.14, 0.0, 0.23, -0.86, 0.095),
+    finger(0.32, 0.08, 0.52, -0.6, 0.085),
+    cap(-0.3, 0.46, -0.82, 0.0, 0.115, THUMB, 2, true, [0.62]),
   ],
   // 4 YES ✌ — 검지·중지 V, 약지·새끼는 접고 엄지가 그 위를 누름
   4: () => [
     wrist(), palm(),
-    cap(-0.24, 0.0, -0.52, -0.86, 0.1),
-    cap(-0.03, -0.02, 0.14, -0.92, 0.1),
+    finger(-0.24, 0.0, -0.52, -0.86, 0.1),
+    finger(-0.03, -0.02, 0.14, -0.92, 0.1),
     box(0.16, 0.05, 0.11, 0.14, 0.08, CURL, 2, true),
     box(0.35, 0.11, 0.095, 0.12, 0.07, CURL, 2, true),
     cap(-0.36, 0.5, 0.16, 0.26, 0.105, THUMB, 3),
@@ -98,8 +124,8 @@ const SHAPES: Record<Exclude<GestureId, 0>, () => Part[]> = {
     box(-0.25, 0.02, 0.11, 0.14, 0.08, CURL, 2, true),
     box(-0.03, 0.0, 0.11, 0.15, 0.08, CURL, 2, true),
     box(0.17, 0.02, 0.1, 0.14, 0.08, CURL, 2, true),
-    cap(0.32, 0.12, 0.58, -0.5, 0.095),
-    cap(-0.26, 0.34, -0.9, 0.06, 0.125, THUMB, 2),
+    finger(0.32, 0.12, 0.58, -0.5, 0.095),
+    cap(-0.26, 0.34, -0.9, 0.06, 0.125, THUMB, 2, true, [0.62]),
   ],
 };
 
@@ -129,7 +155,8 @@ export function rasterizeHand(id: Exclude<GestureId, 0>, cols: number, rows: num
       const i = y * cols + x;
       owner[i] = best;
       on[i] = 1;
-      lum[i] = parts[best].tone * (1.04 - 0.08 * (uy + 1) * 0.5); // 위쪽이 조금 밝게
+      const P = parts[best];
+      lum[i] = P.tone * (P.detail ? P.detail(ux, uy) : 1) * (1.04 - 0.08 * (uy + 1) * 0.5); // 위쪽이 조금 밝게
     }
   }
   // 부품 경계선(손가락 구분)과 바깥 테두리 음영
@@ -163,13 +190,14 @@ export class HandLayer {
   private lastAssign = -1e9;
 
   constructor() {
-    this.particles.birthSpread = 1.7; // 흩어진 픽셀들이 모인다 (크면 형상이 늦게 완성됨)
+    this.particles.birthSpread = 2.6; // 흩어진 픽셀들이 모인다 (셀 단위라 작은 픽셀에선 조금 키움)
   }
 
   get cap() { return this.particles.cap; }
 
   layout(W: number, H: number, cs: number, p: Params, rm: number) {
-    this.field.layout(W, H, cs, 1, 1);
+    // 손은 인물보다 작은 픽셀로 촘촘하게 그린다
+    this.field.layout(W, H, Math.max(3, Math.round(cs * HAND_PIXEL_SCALE)), 1, 1);
     this.particles.reset(this.field, p, rm);
     this.raster = this.id ? rasterizeHand(this.id, this.field.cols, this.field.rows) : null;
     this.paint(p);

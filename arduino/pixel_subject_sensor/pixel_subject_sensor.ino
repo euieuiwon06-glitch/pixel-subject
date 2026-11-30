@@ -20,9 +20,9 @@
 
 const uint8_t ERROR_LIMIT = 5;  // 연속 실패 횟수
 
-// 반응 속도: 레지스터 요청 후 응답 대기(ms). 원래 코드는 100 → 한 바퀴 0.3초 이상 걸려 그래픽이 늦게 떴다.
-// 공식 라이브러리는 5ms를 쓴다. SENSOR_ERROR가 자주 뜨면 이 값을 50 → 100으로 되돌린다.
-const unsigned long READ_WAIT_MS = 20;
+// 레지스터 요청 후 응답 대기(ms). 사용자 기존 코드에서 검증된 100을 유지한다.
+// (20으로 줄였을 때 센서가 응답하지 못해 손동작이 아예 안 나왔다)
+const unsigned long READ_WAIT_MS = 100;
 const unsigned long LOOP_WAIT_MS = 30;
 uint8_t errorCount = 0;
 
